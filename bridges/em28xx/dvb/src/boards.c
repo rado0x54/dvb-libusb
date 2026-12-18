@@ -264,6 +264,7 @@ const em28xx_board_t em28xx_board_table[] = {
         .supported_delsys = wintv_dualhd_atsc_delsys,
         .supported_delsys_count =
             sizeof(wintv_dualhd_atsc_delsys) / sizeof(wintv_dualhd_atsc_delsys[0]),
+        .verify_tuner_freq = 1,                 /* LGDT3306A, see field */
     },
     {0}, /* sentinel */
 };

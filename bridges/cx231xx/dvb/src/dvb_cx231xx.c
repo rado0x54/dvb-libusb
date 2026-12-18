@@ -80,13 +80,6 @@ static int                g_usbq_inited = 0;
 
 /* ---- Vtable thunks ----------------------------------------------- */
 
-static int board_supports_delsys(const cx231xx_board_t *b, uint32_t delsys) {
-    for (size_t i = 0; i < b->supported_delsys_count; i++) {
-        if (b->supported_delsys[i] == delsys) return 1;
-    }
-    return 0;
-}
-
 /* The lifted LGDT3306A ignores tuner_ops.set_params' return value
  * (upstream has the check under `#if 0`) and then caches the
  * frequency, so a tuner I²C failure looks like a successful tune and
@@ -111,12 +104,7 @@ static int verify_tuner_frequency(dvb_cx231xx_frontend_t *fe, uint32_t want) {
 static int cx231xx_v_tune(void *state, const dvb_tune_params_t *p) {
     dvb_cx231xx_frontend_t *fe = state;
     if (!fe || !fe->fe || !p) return -EINVAL;
-    /* Reject what the board can't do rather than letting the chip
-     * drivers half-configure for it (e.g. DVB-C Annex A sets the
-     * Si2157 up differently from Annex B, and the demod's frequency
-     * cache can then skip a following Annex B tune on the same
-     * frequency). */
-    if (!board_supports_delsys(fe->dev->board, p->delsys)) {
+    if (!dvb_handle_supports_delsys(&fe->handle, p->delsys)) {
         ELOG("%s: delivery system %u not supported",
              fe->dev->board->name, (unsigned)p->delsys);
         return -EINVAL;
