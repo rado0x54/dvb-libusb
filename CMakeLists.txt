@@ -9,7 +9,7 @@ if(POLICY CMP0156)
 endif()
 
 project(dvb_libusb
-  VERSION 0.1.4
+  VERSION 0.2.0
   LANGUAGES C
   DESCRIPTION "Userspace libusb-based DVB driver bundle"
 )
