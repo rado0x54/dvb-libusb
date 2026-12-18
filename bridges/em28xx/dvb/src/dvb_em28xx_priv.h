@@ -50,6 +50,11 @@ typedef struct em28xx_board {
     em28xx_board_attach_fn   attach;
     const uint32_t          *supported_delsys; /* enum fe_delivery_system */
     size_t                   supported_delsys_count;
+    /* After each tune, read the tuner's frequency back and fail the
+     * tune on mismatch. Needed for demods that swallow tuner errors
+     * and cache the frequency (LGDT3306A); see verify_tuner_frequency
+     * in dvb_em28xx.c. */
+    int                      verify_tuner_freq;
 } em28xx_board_t;
 
 /* The board table — terminated by a sentinel row whose `name` is

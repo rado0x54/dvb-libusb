@@ -79,6 +79,11 @@ static int               g_usbq_inited = 0;
 static int dvbsky_v_tune(void *state, const dvb_tune_params_t *p) {
     dvb_dvbsky_frontend_t *fe = state;
     if (!fe || !fe->fe || !p) return -EINVAL;
+    if (!dvb_handle_supports_delsys(&fe->handle, p->delsys)) {
+        DLOG("%s: delivery system %u not supported",
+             fe->handle.display_name, (unsigned)p->delsys);
+        return -EINVAL;
+    }
 
     fe->tune_count++;
     DVBDBG("dvbsky fn=%d tune#%u entry: delsys=%u freq=%u bw=%u sr=%u stream_id=%d "

@@ -87,9 +87,36 @@ static int                  g_usbq_inited = 0;
  *
  * `state` is `dvb_em28xx_frontend_t *`. */
 
+/* The lifted LGDT3306A ignores tuner_ops.set_params' return value
+ * (upstream has the check under `#if 0`) and then caches the
+ * frequency, so a tuner I²C failure looks like a successful tune and
+ * a retry at the same frequency is skipped entirely. The Si2157
+ * records the frequency only once its tune command succeeded (and
+ * zeroes it on failure), so reading it back tells us whether the
+ * tuner really moved. On mismatch, put the demod to sleep — its sleep
+ * op drops the cached frequency first thing — so the next tune
+ * re-programs both chips. Same check as the cx231xx engine, which
+ * drives the same LGDT3306A + Si2157 pair. */
+static int verify_tuner_frequency(dvb_em28xx_frontend_t *fe, uint32_t want) {
+    struct dvb_frontend *dfe = fe->fe;
+    if (!dfe->ops.tuner_ops.get_frequency) return 0;
+    u32 got = 0;
+    int rc = dfe->ops.tuner_ops.get_frequency(dfe, &got);
+    if (rc == 0 && got == want) return 0;
+    ELOG("%s: tuner did not take %u Hz (rc=%d, reports %u Hz)",
+         fe->handle.display_name, want, rc, (unsigned)got);
+    if (dfe->ops.sleep) (void)dfe->ops.sleep(dfe);
+    return -EIO;
+}
+
 static int em28xx_v_tune(void *state, const dvb_tune_params_t *p) {
     dvb_em28xx_frontend_t *fe = state;
     if (!fe || !fe->fe || !p) return -EINVAL;
+    if (!dvb_handle_supports_delsys(&fe->handle, p->delsys)) {
+        ELOG("%s: delivery system %u not supported",
+             fe->handle.display_name, (unsigned)p->delsys);
+        return -EINVAL;
+    }
 
     fe->tune_count++;
     DVBDBG("em28xx fn=%d tune#%u entry: delsys=%u freq=%u bw=%u sr=%u stream_id=%d "
@@ -125,6 +152,11 @@ static int em28xx_v_tune(void *state, const dvb_tune_params_t *p) {
     int rc = fe->fe->ops.set_frontend(fe->fe);
     DVBDBG("em28xx fn=%d tune#%u set_frontend rc=%d", fe->ts_index, fe->tune_count, rc);
     if (rc < 0) return rc;
+
+    if (fe->dev->board->verify_tuner_freq) {
+        rc = verify_tuner_frequency(fe, p->freq_hz);
+        if (rc < 0) return rc;
+    }
 
     /* Drop stale bytes before flipping em28xx capture on. */
     usbq_stream_flush(fe->stream);

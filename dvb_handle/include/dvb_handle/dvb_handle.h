@@ -119,6 +119,22 @@ typedef struct dvb_frontend_handle {
     uint8_t                    device_address;
 } dvb_frontend_handle_t;
 
+/* Non-zero if `delsys` (enum fe_delivery_system) is in the handle's
+ * supported_delsys list. Engines check this at the top of `tune` and
+ * return -EINVAL otherwise, rather than letting the chip drivers
+ * half-configure for a system the board can't receive (for example,
+ * DVB-C Annex A sets an Si2157 up differently from Annex B, and an
+ * LGDT3306A's frequency cache can then skip a following Annex B tune
+ * on the same frequency). A handle without a list supports nothing. */
+static inline int dvb_handle_supports_delsys(const dvb_frontend_handle_t *h,
+                                             uint32_t delsys) {
+    if (!h || !h->supported_delsys) return 0;
+    for (size_t i = 0; i < h->supported_delsys_count; i++) {
+        if (h->supported_delsys[i] == delsys) return 1;
+    }
+    return 0;
+}
+
 #ifdef __cplusplus
 }
 #endif
