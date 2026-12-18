@@ -8,7 +8,7 @@ or any host where the in-kernel DVB stack isn't an option.
 The project lifts the chip drivers (demods, silicon tuners) verbatim
 from upstream Linux at a pinned tag, compiled in userspace against a
 kernel-API polyfill (`linuxdvbkpi/`). Bridge protocol code (em28xx,
-DiB0700) is hand-ported because the upstream framework it lives in
+DiB0700, dvbsky, cx231xx) is hand-ported because the upstream framework it lives in
 (dvb-usb-v2 / dvb-core) is too entangled with kernel-internal APIs to
 lift cleanly. The result is roughly 1:3 polyfill-to-absorbed
 upstream-LoC ratio, with new chip drivers slotting in for the cost of
@@ -32,12 +32,13 @@ lives separately and consumes `libdvb_libusb` like any other client.
 |-----------------------------------------|----------------------|-----------|--------------------------|--------|
 | Hauppauge WinTV-dualHD (DVB)            | `2040:0265`          | 2         | DVB-T, DVB-T2, DVB-C    | ✅ (incl. retune, multi-session) |
 | Hauppauge WinTV-dualHD 01595 ATSC/QAM   | `2040:026d` `826d`–`8271` | 2  | ATSC, DVB-C ANNEX B     | ✅ (compile + plugin-load only — no live ATSC mux at hand) |
-| Microsoft Xbox One Digital TV Tuner     | `045e:02d5`          | 1         | DVB-T, DVB-T2, DVB-C    | ✅ (incl. retune, multi-session) |
+| Microsoft Xbox One Digital TV Tuner (EU, DVB) | `045e:02d5`    | 1         | DVB-T, DVB-T2, DVB-C    | ✅ (incl. retune, multi-session) |
+| Hauppauge Xbox One Digital TV Tuner (US, ATSC) / WinTV-HVR-955Q | `2040:b123` `2040:b124` | 1 | ATSC, DVB-C ANNEX B | ✅ (Xbox One `2040:b123`: OTA 8-VSB tune+lock on three East-Texas carriers at 18–30 dB CNR, 19.4 Mbit/s TS with 0 TEI / 0 CC errors after lock, MPEG-2 video decoded; QAM and the retail 955Q untested) |
 | MyGica T230                             | `0572:c688`          | 1         | DVB-T, DVB-T2, DVB-C    | ⚠️ untested (same code path as T230C) |
 | MyGica T230C / Geniatech EyeTV Stick    | `0572:c689`          | 1         | DVB-T, DVB-T2, DVB-C    | ✅ (DVB-C tune+lock+TS dump on a Munich mux at 31.75 dB CNR, 1 bad-sync packet / 10 s — both PSI/SI and Das Erste HD service PIDs cleanly framed) |
 | MyGica T230C2                           | `0572:c68a`          | 1         | DVB-T, DVB-T2, DVB-C    | ⚠️ untested (same code path as T230C plus `TS_CLK_MANUAL`) |
 
-The WinTV-dualHD variants, Xbox One Tuner, and Geniatech EyeTV
+The WinTV-dualHD variants, both Xbox One Tuners, and Geniatech EyeTV
 Stick (which is electrically a MyGica T230C) are the hardware
 this project has been validated against. The two other T230 rows
 (plain T230 and T230C2) share most of the same bring-up + chip
@@ -45,10 +46,10 @@ attach code, but I do not have those sticks in hand to confirm
 end-to-end. Reports welcome.
 
 Adding a new board to an **existing** bridge family (em28xx,
-dib0700, dvbsky) is a board-table row plus a small attach
+dib0700, dvbsky, cx231xx) is a board-table row plus a small attach
 function — see `bridges/*/dvb/src/boards.c`. Adding a new
-bridge family is a larger lift; `bridges/dvbsky/` is a recent
-example of what it takes.
+bridge family is a larger lift; `bridges/cx231xx/` is the most
+recent example of what it takes.
 
 Run `tools/dvb_devices` for the live list:
 
@@ -167,6 +168,7 @@ include the per-bridge DVB engine headers:
 #include <dvb_em28xx/dvb_em28xx.h>
 #include <dvb_dib0700/dvb_dib0700.h>
 #include <dvb_dvbsky/dvb_dvbsky.h>
+#include <dvb_cx231xx/dvb_cx231xx.h>
 #include <linuxdvbkpi/firmware_root.h>
 
 linuxdvbkpi_set_firmware_root("/path/to/firmware");
@@ -176,6 +178,7 @@ int n = 0;
 n += dvb_em28xx_discover_all (&handles[n], 8 - n);
 n += dvb_dib0700_discover_all(&handles[n], 8 - n);
 n += dvb_dvbsky_discover_all (&handles[n], 8 - n);
+n += dvb_cx231xx_discover_all(&handles[n], 8 - n);
 
 for (int i = 0; i < n; i++) {
     dvb_frontend_handle_t *fe = handles[i];
@@ -193,6 +196,7 @@ for (int i = 0; i < n; i++) {
     /* ... */
 }
 
+dvb_cx231xx_shutdown();
 dvb_dvbsky_shutdown();
 dvb_dib0700_shutdown();
 dvb_em28xx_shutdown();
@@ -266,6 +270,10 @@ when consumed via `add_subdirectory`; flip with
    │ usbq — libusb wrapper (sync + async stream)                    │
    └──────────────────────────────────────────────────────────────┘
 ```
+
+`bridges/cx231xx/` (Conexant CX2310x: Hauppauge Xbox One ATSC tuner /
+WinTV-HVR-955Q) follows the same bridge + dvb engine split as the three
+families drawn above and attaches the same lifted `lgdt3306a` + `si2157`.
 
 ## License
 

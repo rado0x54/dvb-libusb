@@ -2,7 +2,7 @@
 /*
  * dvb_hotplug — libusb hotplug arrival/departure delivery to a
  * consumer-supplied wake fd. Filters MATCH_ANY hotplug events
- * against the three bridges' supported-board tables resolved
+ * against the four bridges' supported-board tables resolved
  * dynamically (so adding a new board automatically participates).
  *
  * Threading model:
@@ -21,6 +21,7 @@
 #include "dvb_em28xx/dvb_em28xx.h"
 #include "dvb_dib0700/dvb_dib0700.h"
 #include "dvb_dvbsky/dvb_dvbsky.h"
+#include "dvb_cx231xx/dvb_cx231xx.h"
 #include "dvb_handle/dvb_handle.h"
 #include "usbq/usbq.h"
 
@@ -70,7 +71,7 @@ static int vidpid_parse(const char *s, uint16_t *vid, uint16_t *pid) {
     return 0;
 }
 
-/* Resolve a VID:PID to its bridge by walking the three supported-
+/* Resolve a VID:PID to its bridge by walking the four supported-
  * board tables. Returns DVB_HOTPLUG_BRIDGE_UNKNOWN if no match —
  * the caller drops the event. */
 static dvb_hotplug_bridge_t bridge_for_vidpid(uint16_t vid, uint16_t pid) {
@@ -81,6 +82,7 @@ static dvb_hotplug_bridge_t bridge_for_vidpid(uint16_t vid, uint16_t pid) {
         { dvb_em28xx_supported_boards,  DVB_HOTPLUG_BRIDGE_EM28XX  },
         { dvb_dib0700_supported_boards, DVB_HOTPLUG_BRIDGE_DIB0700 },
         { dvb_dvbsky_supported_boards,  DVB_HOTPLUG_BRIDGE_DVBSKY  },
+        { dvb_cx231xx_supported_boards, DVB_HOTPLUG_BRIDGE_CX231XX },
     };
     for (size_t t = 0; t < sizeof(tables) / sizeof(tables[0]); t++) {
         int n = 0;
