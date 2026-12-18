@@ -193,10 +193,12 @@ target_sources(dvb_libusb PRIVATE
   $<TARGET_OBJECTS:em28xx>
   $<TARGET_OBJECTS:dib0700>
   $<TARGET_OBJECTS:dvbsky>
+  $<TARGET_OBJECTS:cx231xx>
   $<TARGET_OBJECTS:chips>
   $<TARGET_OBJECTS:dvb_em28xx>
   $<TARGET_OBJECTS:dvb_dib0700>
   $<TARGET_OBJECTS:dvb_dvbsky>
+  $<TARGET_OBJECTS:dvb_cx231xx>
   $<TARGET_OBJECTS:dvb_hotplug>
 )
 
@@ -265,6 +267,7 @@ target_include_directories(dvb_libusb INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/bridges/em28xx/dvb/include>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/bridges/dib0700/dvb/include>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/bridges/dvbsky/dvb/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/bridges/cx231xx/dvb/include>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/dvb_hotplug/include>
   $<INSTALL_INTERFACE:include>
 )
@@ -311,6 +314,7 @@ if(DVB_LIBUSB_INSTALL)
   install(DIRECTORY bridges/em28xx/dvb/include/     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
   install(DIRECTORY bridges/dib0700/dvb/include/    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
   install(DIRECTORY bridges/dvbsky/dvb/include/     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  install(DIRECTORY bridges/cx231xx/dvb/include/    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
   install(DIRECTORY dvb_hotplug/include/            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
   # Generate dvb_libusbConfig.cmake (resolves transitive deps like

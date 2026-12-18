@@ -41,6 +41,7 @@
 #include "dvb_em28xx/dvb_em28xx.h"
 #include "dvb_dib0700/dvb_dib0700.h"
 #include "dvb_dvbsky/dvb_dvbsky.h"
+#include "dvb_cx231xx/dvb_cx231xx.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -124,6 +125,7 @@ static int discover_all(dvb_frontend_handle_t **handles, int max) {
     n += dvb_em28xx_discover_all (&handles[n], max - n);
     n += dvb_dib0700_discover_all(&handles[n], max - n);
     n += dvb_dvbsky_discover_all (&handles[n], max - n);
+    n += dvb_cx231xx_discover_all(&handles[n], max - n);
     return n;
 }
 
@@ -136,6 +138,7 @@ static void list_handles(dvb_frontend_handle_t **handles, int n) {
 
 static void shutdown_all(void) {
     /* Mirror the plugin's reverse-of-discovery shutdown order. */
+    dvb_cx231xx_shutdown();
     dvb_dvbsky_shutdown();
     dvb_dib0700_shutdown();
     dvb_em28xx_shutdown();

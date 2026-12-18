@@ -4,7 +4,7 @@
  *
  * Subscribes to libusb USB-device arrival and departure events,
  * filters them against the supported-board tables of every bridge
- * compiled into dvb_libusb (em28xx / dib0700 / dvbsky), and surfaces
+ * compiled into dvb_libusb (em28xx / dib0700 / dvbsky / cx231xx), and surfaces
  * the survivors as a queue of (kind, bridge, bus, devaddr, vid, pid)
  * descriptors. The consumer pops events on a wake-pipe write — the
  * standard select()/poll() integration pattern.
@@ -38,6 +38,7 @@ typedef enum dvb_hotplug_bridge {
     DVB_HOTPLUG_BRIDGE_EM28XX,
     DVB_HOTPLUG_BRIDGE_DIB0700,
     DVB_HOTPLUG_BRIDGE_DVBSKY,
+    DVB_HOTPLUG_BRIDGE_CX231XX,
 } dvb_hotplug_bridge_t;
 
 typedef struct dvb_hotplug_event {
@@ -50,7 +51,7 @@ typedef struct dvb_hotplug_event {
 } dvb_hotplug_event_t;
 
 /* Start delivering hotplug events. Registers a libusb hotplug
- * callback for ARRIVED|LEFT on every VID:PID listed by the three
+ * callback for ARRIVED|LEFT on every VID:PID listed by the four
  * `*_supported_boards()` tables. Each delivered event is queued
  * internally and signaled by writing a single zero byte to
  * `wake_fd`. The caller select()s/poll()s on the matching read-end
