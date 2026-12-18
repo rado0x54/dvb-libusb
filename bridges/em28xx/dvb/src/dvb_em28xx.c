@@ -531,8 +531,8 @@ const dvb_supported_board_t *dvb_em28xx_supported_boards(int *count_out) {
 int dvb_em28xx_scan_present(dvb_present_board_t *out, int max) {
     if (!out || max <= 0) return 0;
     /* Pure libusb enumeration. Doesn't need an open device or a
-     * configured firmware path — only init'd context. */
-    if (usbq_init() != 0) return 0;
+     * configured firmware path; usbq_enumerate holds its own
+     * libusb-context reference for the duration of the call. */
     int n = 0;
     for (const em28xx_board_t *b = em28xx_board_table;
          b->name && n < max; b++) {

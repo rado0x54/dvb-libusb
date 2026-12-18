@@ -37,7 +37,14 @@
  *
  * Mutex around the counter so multi-threaded consumers (engine
  * threads, status pollers) don't race on the 0↔1 transitions that
- * call into libusb_init/exit. */
+ * call into libusb_init/exit.
+ *
+ * Ownership: every usbq_init() is paired with exactly one
+ * usbq_shutdown(). Inside usbq that means an open usbq_dev_t holds
+ * one reference from usbq_open*() until usbq_close(), and
+ * usbq_enumerate() holds one only for the duration of the call. So
+ * the context outlives every open handle, and is freed once the last
+ * engine has shut down and the last handle is closed. */
 
 static libusb_context *g_ctx;
 static int             g_init_refcount;
@@ -118,8 +125,9 @@ usbq_dev_t *usbq_open(const char *vidpid) {
 
     libusb_device_handle *h =
         libusb_open_device_with_vid_pid(g_ctx, vid, pid);
-    if (!h) return NULL;
-    return usbq_dev_wrap(h);
+    usbq_dev_t *d = h ? usbq_dev_wrap(h) : NULL;
+    if (!d) usbq_shutdown();       /* no handle to carry the reference */
+    return d;
 }
 
 usbq_dev_t *usbq_open_by_addr(uint8_t bus, uint8_t devaddr) {
@@ -127,7 +135,10 @@ usbq_dev_t *usbq_open_by_addr(uint8_t bus, uint8_t devaddr) {
 
     libusb_device **list;
     ssize_t n = libusb_get_device_list(g_ctx, &list);
-    if (n < 0) return NULL;
+    if (n < 0) {
+        usbq_shutdown();
+        return NULL;
+    }
 
     libusb_device_handle *h = NULL;
     for (ssize_t i = 0; i < n; i++) {
@@ -137,8 +148,9 @@ usbq_dev_t *usbq_open_by_addr(uint8_t bus, uint8_t devaddr) {
         break;
     }
     libusb_free_device_list(list, 1);
-    if (!h) return NULL;
-    return usbq_dev_wrap(h);
+    usbq_dev_t *d = h ? usbq_dev_wrap(h) : NULL;
+    if (!d) usbq_shutdown();       /* no handle to carry the reference */
+    return d;
 }
 
 int usbq_get_vidpid(usbq_dev_t *d, uint16_t *vid_out, uint16_t *pid_out) {
@@ -159,6 +171,7 @@ void usbq_close(usbq_dev_t *d) {
     if (!d) return;
     if (d->handle) libusb_close(d->handle);
     free(d);
+    usbq_shutdown();               /* reference taken in usbq_open*() */
 }
 
 int usbq_reset(usbq_dev_t *d) {
@@ -177,7 +190,10 @@ int usbq_enumerate(const char *vidpid, usbq_device_info_t *out, int max) {
 
     libusb_device **list;
     ssize_t n = libusb_get_device_list(g_ctx, &list);
-    if (n < 0) return (int)n;
+    if (n < 0) {
+        usbq_shutdown();
+        return (int)n;
+    }
 
     int written = 0;
     for (ssize_t i = 0; i < n && written < max; i++) {
@@ -192,6 +208,7 @@ int usbq_enumerate(const char *vidpid, usbq_device_info_t *out, int max) {
         written++;
     }
     libusb_free_device_list(list, 1);
+    usbq_shutdown();
     return written;
 }
 
@@ -295,13 +312,30 @@ int usbq_request_access(usbq_dev_t *d) {
 
 /* ---- async streaming: singleton event thread + URB pool ---------- */
 
+/* Lifecycle of the event worker, all fields under `mu` except `stop`
+ * (read lock-free by the worker):
+ *
+ *   refcount  — holders (open streams + hotplug).
+ *   alive     — a worker thread exists and has not been joined.
+ *   joining   — the last holder dropped out and is joining the worker
+ *               with `mu` released (the join can take up to one
+ *               libusb poll interval, ~100 ms).
+ *
+ * usbq_evt_acquire must not start a new worker while a join is in
+ * flight: it would reset `stop` under the old worker, and the
+ * releaser would then clear `alive` for the *new* worker, so the new
+ * worker's own release skips its join and it keeps polling a context
+ * that the final usbq_shutdown() destroys. Acquire therefore waits on
+ * `joined` until the previous join has finished. */
 static struct {
     pthread_mutex_t mu;
+    pthread_cond_t  joined;
     pthread_t       tid;
     int             refcount;
     int             alive;
+    int             joining;
     int             stop;
-} g_evt = { .mu = PTHREAD_MUTEX_INITIALIZER };
+} g_evt = { .mu = PTHREAD_MUTEX_INITIALIZER, .joined = PTHREAD_COND_INITIALIZER };
 
 static void *evt_thread_main(void *unused) {
     (void)unused;
@@ -318,6 +352,9 @@ struct libusb_context *usbq_libusb_context(void) {
 
 int usbq_evt_acquire(void) {
     pthread_mutex_lock(&g_evt.mu);
+    while (g_evt.joining) {
+        pthread_cond_wait(&g_evt.joined, &g_evt.mu);
+    }
     if (g_evt.refcount++ == 0) {
         __atomic_store_n(&g_evt.stop, 0, __ATOMIC_RELEASE);
         int rc = pthread_create(&g_evt.tid, NULL, evt_thread_main, NULL);
@@ -336,10 +373,14 @@ void usbq_evt_release(void) {
     pthread_mutex_lock(&g_evt.mu);
     if (g_evt.refcount > 0 && --g_evt.refcount == 0 && g_evt.alive) {
         __atomic_store_n(&g_evt.stop, 1, __ATOMIC_RELEASE);
+        pthread_t tid = g_evt.tid;
+        g_evt.joining = 1;
         pthread_mutex_unlock(&g_evt.mu);
-        pthread_join(g_evt.tid, NULL);
+        pthread_join(tid, NULL);
         pthread_mutex_lock(&g_evt.mu);
-        g_evt.alive = 0;
+        g_evt.alive   = 0;
+        g_evt.joining = 0;
+        pthread_cond_broadcast(&g_evt.joined);
     }
     pthread_mutex_unlock(&g_evt.mu);
 }

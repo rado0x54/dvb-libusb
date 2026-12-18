@@ -25,7 +25,19 @@ extern "C" {
 typedef struct usbq_dev    usbq_dev_t;
 typedef struct usbq_stream usbq_stream_t;
 
-/* ---- Library lifecycle (idempotent; refcount-free) ---------------- */
+/* ---- Library lifecycle (reference-counted) ------------------------ *
+ *
+ * usbq owns one process-wide libusb context, shared by every engine.
+ * usbq_init() takes a reference (creating the context on the first
+ * one) and usbq_shutdown() drops one (destroying the context with the
+ * last). Every successful usbq_init() needs exactly one matching
+ * usbq_shutdown(); an extra usbq_shutdown() is ignored.
+ *
+ * Handles own references too: usbq_open() / usbq_open_by_addr() take
+ * one that the returned usbq_dev_t holds until usbq_close(), and
+ * usbq_enumerate() holds one only while it runs. So the context always
+ * outlives every open handle, and callers that only open / enumerate /
+ * close devices don't need to call usbq_init() themselves. */
 
 int  usbq_init(void);
 void usbq_shutdown(void);
@@ -46,6 +58,14 @@ struct libusb_context *usbq_libusb_context(void);
  * stream is open (notably the hotplug module — a plugged-but-idle
  * device produces no URB activity) call usbq_evt_acquire to keep
  * the thread alive, and usbq_evt_release on teardown.
+ *
+ * Pair every successful usbq_evt_acquire with one usbq_evt_release,
+ * and hold a usbq_init() reference (or an open handle) for as long as
+ * the event thread may run, since it polls usbq's context. Thread-safe;
+ * the last release joins the thread and a concurrent acquire waits for
+ * that join before starting a new one. Consequently neither function
+ * may be called from a libusb callback (those run on the event thread
+ * itself).
  *
  * Returns 0 on success, libusb-style negative on thread-create failure. */
 int  usbq_evt_acquire(void);
