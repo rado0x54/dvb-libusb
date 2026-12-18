@@ -312,13 +312,30 @@ int usbq_request_access(usbq_dev_t *d) {
 
 /* ---- async streaming: singleton event thread + URB pool ---------- */
 
+/* Lifecycle of the event worker, all fields under `mu` except `stop`
+ * (read lock-free by the worker):
+ *
+ *   refcount  — holders (open streams + hotplug).
+ *   alive     — a worker thread exists and has not been joined.
+ *   joining   — the last holder dropped out and is joining the worker
+ *               with `mu` released (the join can take up to one
+ *               libusb poll interval, ~100 ms).
+ *
+ * usbq_evt_acquire must not start a new worker while a join is in
+ * flight: it would reset `stop` under the old worker, and the
+ * releaser would then clear `alive` for the *new* worker, so the new
+ * worker's own release skips its join and it keeps polling a context
+ * that the final usbq_shutdown() destroys. Acquire therefore waits on
+ * `joined` until the previous join has finished. */
 static struct {
     pthread_mutex_t mu;
+    pthread_cond_t  joined;
     pthread_t       tid;
     int             refcount;
     int             alive;
+    int             joining;
     int             stop;
-} g_evt = { .mu = PTHREAD_MUTEX_INITIALIZER };
+} g_evt = { .mu = PTHREAD_MUTEX_INITIALIZER, .joined = PTHREAD_COND_INITIALIZER };
 
 static void *evt_thread_main(void *unused) {
     (void)unused;
@@ -335,6 +352,9 @@ struct libusb_context *usbq_libusb_context(void) {
 
 int usbq_evt_acquire(void) {
     pthread_mutex_lock(&g_evt.mu);
+    while (g_evt.joining) {
+        pthread_cond_wait(&g_evt.joined, &g_evt.mu);
+    }
     if (g_evt.refcount++ == 0) {
         __atomic_store_n(&g_evt.stop, 0, __ATOMIC_RELEASE);
         int rc = pthread_create(&g_evt.tid, NULL, evt_thread_main, NULL);
@@ -353,10 +373,14 @@ void usbq_evt_release(void) {
     pthread_mutex_lock(&g_evt.mu);
     if (g_evt.refcount > 0 && --g_evt.refcount == 0 && g_evt.alive) {
         __atomic_store_n(&g_evt.stop, 1, __ATOMIC_RELEASE);
+        pthread_t tid = g_evt.tid;
+        g_evt.joining = 1;
         pthread_mutex_unlock(&g_evt.mu);
-        pthread_join(g_evt.tid, NULL);
+        pthread_join(tid, NULL);
         pthread_mutex_lock(&g_evt.mu);
-        g_evt.alive = 0;
+        g_evt.alive   = 0;
+        g_evt.joining = 0;
+        pthread_cond_broadcast(&g_evt.joined);
     }
     pthread_mutex_unlock(&g_evt.mu);
 }
