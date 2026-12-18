@@ -520,7 +520,7 @@ const dvb_supported_board_t *dvb_dib0700_supported_boards(int *count_out) {
 
 int dvb_dib0700_scan_present(dvb_present_board_t *out, int max) {
     if (!out || max <= 0) return 0;
-    if (usbq_init() != 0) return 0;
+    /* usbq_enumerate manages its own libusb-context reference. */
     int n = 0;
     for (const dib0700_board_t *b = dib0700_board_table;
          b->name && n < max; b++) {
