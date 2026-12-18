@@ -47,14 +47,21 @@ void cx231xx_msleep(unsigned ms) {
     nanosleep(&ts, NULL);
 }
 
+/* Every control transfer in the port goes through here. A transfer
+ * that moves fewer bytes than requested is an error (-EIO): a short
+ * read would otherwise hand zero-filled data to the caller as if it
+ * were real register / I²C content. Returns `len` on success. */
 static int ctrl_xfer(cx231xx_dev_t *dev, int in, uint8_t req,
                      uint16_t wvalue, uint16_t windex,
                      uint8_t *buf, uint16_t len) {
-    return usbq_control(dev->usb,
-                        in ? CX231XX_BMRT_IN_VENDOR_DEV
-                           : CX231XX_BMRT_OUT_VENDOR_DEV,
-                        req, wvalue, windex, buf, len,
-                        CX231XX_CTRL_TIMEOUT_MS);
+    int ret = usbq_control(dev->usb,
+                           in ? CX231XX_BMRT_IN_VENDOR_DEV
+                              : CX231XX_BMRT_OUT_VENDOR_DEV,
+                           req, wvalue, windex, buf, len,
+                           CX231XX_CTRL_TIMEOUT_MS);
+    if (ret < 0) return ret;
+    if (ret != (int)len) return -EIO;
+    return ret;
 }
 
 /* ---- Generic vendor command ---------------------------------------- */
@@ -230,7 +237,11 @@ int cx231xx_set_power_mode(cx231xx_dev_t *dev, enum cx231xx_av_mode mode) {
             tmp |= CX231XX_PWR_ISO_EN;
             if ((ret = pwr_write(dev, tmp)) < 0) return ret;
         }
-        if (!(tmp & CX231XX_AVMODE_ANALOG_TV)) {
+        /* Upstream only ORs 0x20 in, so a DIGITAL (0x10) → ANALOG_TV
+         * transition yields 0x30 = external-AV mode. Replace the whole
+         * PWR_AV_MODE field instead, as the DIGITAL branch does. */
+        if ((tmp & CX231XX_PWR_AV_MODE) != CX231XX_AVMODE_ANALOG_TV) {
+            tmp &= ~(uint32_t)CX231XX_PWR_AV_MODE;
             tmp |= CX231XX_AVMODE_ANALOG_TV;
             if ((ret = pwr_write(dev, tmp)) < 0) return ret;
         }

@@ -65,7 +65,7 @@ typedef struct dvb_cx231xx_frontend {
 
 struct dvb_cx231xx_dev {
     usbq_dev_t              *usb;            /* owned */
-    int                      iface_claimed;
+    unsigned                 ifaces_claimed;  /* bit n = interface n */
     cx231xx_dev_t           *bridge;         /* owned */
     pthread_mutex_t          bridge_lock;
     const cx231xx_board_t   *board;
@@ -80,9 +80,47 @@ static int                g_usbq_inited = 0;
 
 /* ---- Vtable thunks ----------------------------------------------- */
 
+static int board_supports_delsys(const cx231xx_board_t *b, uint32_t delsys) {
+    for (size_t i = 0; i < b->supported_delsys_count; i++) {
+        if (b->supported_delsys[i] == delsys) return 1;
+    }
+    return 0;
+}
+
+/* The lifted LGDT3306A ignores tuner_ops.set_params' return value
+ * (upstream has the check under `#if 0`) and then caches the
+ * frequency, so a tuner I²C failure looks like a successful tune and
+ * a retry at the same frequency is skipped entirely. The Si2157
+ * records the frequency only once its tune command succeeded (and
+ * zeroes it on failure), so reading it back tells us whether the
+ * tuner really moved. On mismatch, put the demod to sleep — its sleep
+ * op drops the cached frequency first thing — so the next tune
+ * re-programs both chips. */
+static int verify_tuner_frequency(dvb_cx231xx_frontend_t *fe, uint32_t want) {
+    struct dvb_frontend *dfe = fe->fe;
+    if (!dfe->ops.tuner_ops.get_frequency) return 0;
+    u32 got = 0;
+    int rc = dfe->ops.tuner_ops.get_frequency(dfe, &got);
+    if (rc == 0 && got == want) return 0;
+    ELOG("%s: tuner did not take %u Hz (rc=%d, reports %u Hz)",
+         fe->dev->board->name, want, rc, (unsigned)got);
+    if (dfe->ops.sleep) (void)dfe->ops.sleep(dfe);
+    return -EIO;
+}
+
 static int cx231xx_v_tune(void *state, const dvb_tune_params_t *p) {
     dvb_cx231xx_frontend_t *fe = state;
     if (!fe || !fe->fe || !p) return -EINVAL;
+    /* Reject what the board can't do rather than letting the chip
+     * drivers half-configure for it (e.g. DVB-C Annex A sets the
+     * Si2157 up differently from Annex B, and the demod's frequency
+     * cache can then skip a following Annex B tune on the same
+     * frequency). */
+    if (!board_supports_delsys(fe->dev->board, p->delsys)) {
+        ELOG("%s: delivery system %u not supported",
+             fe->dev->board->name, (unsigned)p->delsys);
+        return -EINVAL;
+    }
 
     fe->tune_count++;
     DVBDBG("cx231xx tune#%u: delsys=%u freq=%u bw=%u sr=%u",
@@ -105,6 +143,8 @@ static int cx231xx_v_tune(void *state, const dvb_tune_params_t *p) {
     if (!fe->fe->ops.set_frontend) return -ENOSYS;
     int rc = fe->fe->ops.set_frontend(fe->fe);
     DVBDBG("cx231xx tune#%u set_frontend rc=%d", fe->tune_count, rc);
+    if (rc < 0) return rc;
+    rc = verify_tuner_frequency(fe, p->freq_hz);
     if (rc < 0) return rc;
 
     usbq_stream_flush(fe->stream);
@@ -312,12 +352,31 @@ static void frontend_teardown(dvb_cx231xx_frontend_t *fe) {
     fe->handle.display_name = NULL;
 }
 
+/* Interfaces we claim, in order.
+ *
+ *   1 — the AV/control interface. Linux's cx231xx driver binds here
+ *       (cx231xx_usb_probe rejects every other ifnum) and drives the
+ *       whole bridge from it, even though the TS endpoint sits on
+ *       interface 2. libusb's auto-detach (enabled by usbq) only
+ *       detaches the kernel driver from interfaces we claim, so
+ *       claiming 1 is what actually gets the kernel driver out of the
+ *       way; claiming only 2 would leave it bound and competing for
+ *       the bridge. Released (and the driver re-attached) on close.
+ *   2 — TS1 (bulk EP 0x81), needed for the stream URBs.
+ *
+ * Interface 0 (IR, mceusb upstream) is left alone. */
+static const int    k_claim_ifaces[]  = { 1, CX231XX_TS1_IFACE };
+static const size_t k_claim_ifaces_n  =
+    sizeof(k_claim_ifaces) / sizeof(k_claim_ifaces[0]);
+
 static void dev_free(dvb_cx231xx_dev_t *dev) {
     if (dev->frontend_ready || dev->frontend.dev) frontend_teardown(&dev->frontend);
     if (dev->bridge) cx231xx_close(dev->bridge);
     if (dev->usb) {
-        if (dev->iface_claimed)
-            usbq_release_interface(dev->usb, CX231XX_TS1_IFACE);
+        for (int i = (int)k_claim_ifaces_n - 1; i >= 0; i--) {
+            if (dev->ifaces_claimed & (1u << k_claim_ifaces[i]))
+                usbq_release_interface(dev->usb, k_claim_ifaces[i]);
+        }
         usbq_close(dev->usb);
     }
     pthread_mutex_destroy(&dev->bridge_lock);
@@ -342,12 +401,15 @@ static int open_device_from_usb(const cx231xx_board_t *board, usbq_dev_t *usb,
     dev->board = board;
 
     (void)usbq_disconnect_kernel_driver(usb);
-    if (usbq_claim_interface(usb, CX231XX_TS1_IFACE) < 0) {
-        ELOG("%s: usbq_claim_interface(%d) failed",
-             board->name, CX231XX_TS1_IFACE);
-        goto fail;
+    for (size_t i = 0; i < k_claim_ifaces_n; i++) {
+        int rc = usbq_claim_interface(usb, k_claim_ifaces[i]);
+        if (rc < 0) {
+            ELOG("%s: usbq_claim_interface(%d) failed: %d",
+                 board->name, k_claim_ifaces[i], rc);
+            goto fail;
+        }
+        dev->ifaces_claimed |= 1u << k_claim_ifaces[i];
     }
-    dev->iface_claimed = 1;
     /* Upstream (bulk mode): cx231xx_set_alt_setting(INDEX_TS1, 0). */
     if (usbq_set_interface(usb, CX231XX_TS1_IFACE, 0) < 0) {
         ELOG("%s: set_interface(%d, 0) failed", board->name, CX231XX_TS1_IFACE);
