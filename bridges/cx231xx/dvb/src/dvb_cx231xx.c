@@ -518,7 +518,7 @@ const dvb_supported_board_t *dvb_cx231xx_supported_boards(int *count_out) {
 
 int dvb_cx231xx_scan_present(dvb_present_board_t *out, int max) {
     if (!out || max <= 0) return 0;
-    if (usbq_init() != 0) return 0;
+    /* usbq_enumerate manages its own libusb-context reference. */
     int n = 0;
     for (const cx231xx_board_t *b = cx231xx_board_table;
          b->name && n < max; b++) {
