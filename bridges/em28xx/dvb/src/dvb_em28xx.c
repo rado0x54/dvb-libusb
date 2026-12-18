@@ -104,12 +104,21 @@ static int em28xx_v_tune(void *state, const dvb_tune_params_t *p) {
     struct dtv_frontend_properties *c = &fe->fe->dtv_property_cache;
     c->delivery_system = (enum fe_delivery_system)p->delsys;
     c->frequency       = p->freq_hz;
-    c->bandwidth_hz    = p->bandwidth_hz ? p->bandwidth_hz : 8000000u;
+    /* ATSC / North-American QAM channels are always 6 MHz wide; the
+     * European delivery systems default to the common 8 MHz. */
+    const int na_6mhz = p->delsys == SYS_ATSC || p->delsys == SYS_DVBC_ANNEX_B;
+    c->bandwidth_hz    = p->bandwidth_hz ? p->bandwidth_hz
+                                         : (na_6mhz ? 6000000u : 8000000u);
     c->symbol_rate     = p->symbol_rate;
     c->stream_id       = (p->stream_id < 0)
                          ? NO_STREAM_ID_FILTER
                          : (u32)p->stream_id;
-    c->modulation      = QAM_AUTO;
+    /* The LGDT3306A (WinTV-dualHD ATSC) picks VSB vs. QAM from
+     * `modulation`, not from delivery_system: ATSC over the air is
+     * always 8-VSB. Everything else keeps QAM_AUTO, which lets the
+     * demod auto-detect (LGDT3306A Annex B: QAM64/QAM256) and which
+     * the Si2168 / MN88472 boards ignore for DVB-T/T2/C. */
+    c->modulation      = (p->delsys == SYS_ATSC) ? VSB_8 : QAM_AUTO;
     c->inversion       = INVERSION_AUTO;
 
     if (!fe->fe->ops.set_frontend) return -ENOSYS;
