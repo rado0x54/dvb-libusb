@@ -26,7 +26,7 @@ set -euo pipefail
 # pick up upstream fixes; verify all chips still compile against
 # linuxdvbkpi and all tested hardware still works before pushing
 # the bump.
-LINUX_TAG="${LINUX_TAG:-v6.13}"
+LINUX_TAG="${LINUX_TAG:-v7.3}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="${REPO_ROOT}/scripts/lifted-manifest.txt"
