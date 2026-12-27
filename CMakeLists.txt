@@ -31,6 +31,9 @@ endif()
 option(DVB_LIBUSB_BUILD_TOOLS
   "Build dvb_devices / dvb_pid_dump CLI tools"
   ${PROJECT_IS_TOP_LEVEL})
+option(DVB_LIBUSB_BUILD_TESTS
+  "Build the hardware-free unit tests (run with ctest)"
+  ${PROJECT_IS_TOP_LEVEL})
 option(DVB_LIBUSB_INSTALL
   "Generate install rules for dvb_libusb"
   ${PROJECT_IS_TOP_LEVEL})
@@ -164,6 +167,11 @@ add_subdirectory(chips)           # all 5 lifted upstream chip drivers
 add_subdirectory(bridges)         # bridge protocol + DVB engine, per family
 add_subdirectory(dvb_hotplug)     # libusb hotplug surface (post-bridges; reads their board tables)
 
+if(DVB_LIBUSB_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)         # hardware-free tests (mock I²C / USB)
+endif()
+
 # ---- Top-level library ------------------------------------------------ *
 #
 # `dvb_libusb` is the only artifact a downstream consumer links
@@ -194,11 +202,14 @@ target_sources(dvb_libusb PRIVATE
   $<TARGET_OBJECTS:dib0700>
   $<TARGET_OBJECTS:dvbsky>
   $<TARGET_OBJECTS:cx231xx>
+  $<TARGET_OBJECTS:it930x>
   $<TARGET_OBJECTS:chips>
+  $<TARGET_OBJECTS:cxd2878>
   $<TARGET_OBJECTS:dvb_em28xx>
   $<TARGET_OBJECTS:dvb_dib0700>
   $<TARGET_OBJECTS:dvb_dvbsky>
   $<TARGET_OBJECTS:dvb_cx231xx>
+  $<TARGET_OBJECTS:dvb_it930x>
   $<TARGET_OBJECTS:dvb_hotplug>
 )
 
@@ -268,6 +279,7 @@ target_include_directories(dvb_libusb INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/bridges/dib0700/dvb/include>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/bridges/dvbsky/dvb/include>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/bridges/cx231xx/dvb/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/bridges/it930x/dvb/include>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/dvb_hotplug/include>
   $<INSTALL_INTERFACE:include>
 )
@@ -315,6 +327,7 @@ if(DVB_LIBUSB_INSTALL)
   install(DIRECTORY bridges/dib0700/dvb/include/    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
   install(DIRECTORY bridges/dvbsky/dvb/include/     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
   install(DIRECTORY bridges/cx231xx/dvb/include/    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  install(DIRECTORY bridges/it930x/dvb/include/     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
   install(DIRECTORY dvb_hotplug/include/            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
   # Generate dvb_libusbConfig.cmake (resolves transitive deps like

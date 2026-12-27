@@ -59,3 +59,7 @@ target_link_libraries(chips PRIVATE
   linuxdvbkpi_internal
   dvb_libusb_chip_lift_flags
 )
+
+# In-tree (not lifted) chip drivers: original code kept in this
+# repository, each with an ORIGIN.md describing its origin and license.
+add_subdirectory(cxd2878)

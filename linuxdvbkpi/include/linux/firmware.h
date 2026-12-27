@@ -23,8 +23,11 @@ extern "C" {
  * Returns 0 on success and writes a *fw with .data malloc'd
  * (zero-copy mmap would also work but malloc is simpler and the
  * blobs are tiny — 8 KiB demod fw, 60 KiB bridge fw). Caller frees
- * via release_firmware(). Returns negative errno on failure
- * (-ENOENT if not found anywhere, -EIO on read error). */
+ * via release_firmware(). Returns negative errno on failure: -ENOENT
+ * only if the blob exists in none of the directories. If a copy exists
+ * but can't be loaded, the later directories are still tried, and if
+ * none has a loadable copy the first such error is returned (-EACCES,
+ * -EIO, -ENOMEM, ...), so callers can tell "missing" from "broken". */
 int  request_firmware(const struct firmware **fw, const char *name,
                       struct device *dev);
 void release_firmware(const struct firmware *fw);
