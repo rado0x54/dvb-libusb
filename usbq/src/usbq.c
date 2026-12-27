@@ -389,14 +389,18 @@ typedef struct urb_slot {
     struct libusb_transfer *xfer;
     uint8_t                *buf;
     usbq_stream_t          *stream;
-    uint8_t                 state;       /* 0 normal, 1 cancel-pending */
+    int                     in_flight;   /* submitted, final callback not done */
 } urb_slot_t;
+
+/* Report a drain that takes longer than this (seconds). */
+#define USBQ_STREAM_DRAIN_WARN_S 5
 
 struct usbq_stream {
     /* libusb URB pool */
     urb_slot_t      *urbs;
     uint32_t         pool_depth;
-    int              pending_cancel;
+    uint32_t         in_flight;      /* slots with in_flight set */
+    int              draining;       /* cancelling the pool: don't resubmit */
     int              stopping;
 
     /* ring buffer + reader API */
@@ -459,55 +463,98 @@ static void ring_push_locked(usbq_stream_t *s, const uint8_t *src, size_t len) {
     s->ring_used += len;
 }
 
+/* URB ownership: a slot is in flight from a successful submit until its
+ * callback has decided not to resubmit, whatever status the transfer
+ * ended with. Submits, the resubmit decision and cancels all happen
+ * under s->mu, so once s->in_flight is 0 with draining or stopping set,
+ * libusb holds no transfer of the pool and no callback will touch the
+ * stream again. Only then may the pool be freed or resubmitted. */
+
+static int stream_submit_locked(urb_slot_t *u) {
+    int rc = libusb_submit_transfer(u->xfer);
+    if (rc == 0 && !u->in_flight) {
+        u->in_flight = 1;
+        u->stream->in_flight++;
+    }
+    return rc;
+}
+
 static void LIBUSB_CALL stream_xfer_cb(struct libusb_transfer *xfer) {
     urb_slot_t    *u = xfer->user_data;
     usbq_stream_t *s = u->stream;
 
-    if (xfer->status == LIBUSB_TRANSFER_CANCELLED) {
-        pthread_mutex_lock(&s->mu);
-        if (--s->pending_cancel <= 0) {
-            s->pending_cancel = 0;
-            pthread_cond_broadcast(&s->cv);
-        }
-        pthread_mutex_unlock(&s->mu);
-        return;
-    }
-
     /* Success path: push bytes into the ring + signal readers + wake fd. */
     if ((xfer->status == LIBUSB_TRANSFER_COMPLETED ||
          xfer->status == LIBUSB_TRANSFER_TIMED_OUT) &&
-        xfer->actual_length > 0 && !s->stopping) {
+        xfer->actual_length > 0) {
         pthread_mutex_lock(&s->mu);
-        ring_push_locked(s, u->buf, (size_t)xfer->actual_length);
-        pthread_cond_signal(&s->cv);
-        int wake_fd = s->wake_fd;
-        pthread_mutex_unlock(&s->mu);
-        if (wake_fd >= 0) {
-            const char zero = 0;
-            ssize_t w = write(wake_fd, &zero, 1);
-            (void)w;
+        int push = !s->stopping;
+        if (push) {
+            ring_push_locked(s, u->buf, (size_t)xfer->actual_length);
+            pthread_cond_broadcast(&s->cv);
         }
+        pthread_mutex_unlock(&s->mu);
+        if (push) stream_wake_select(s);
     }
 
     pthread_mutex_lock(&s->mu);
-    int stopping = s->stopping;
-    int my_state = u->state;
-    pthread_mutex_unlock(&s->mu);
-
-    if (stopping || my_state != 0) return;
-
-    int rc = libusb_submit_transfer(xfer);
-    if (rc < 0) {
+    if (!s->stopping && !s->draining &&
+        xfer->status != LIBUSB_TRANSFER_CANCELLED) {
+        if (stream_submit_locked(u) == 0) {
+            pthread_mutex_unlock(&s->mu);
+            return;
+        }
         /* Resubmit failure (typically NO_DEVICE after unplug) — flip
          * stopping so the rest of the pool doesn't try to keep going.
-         * The URB is now terminal; close()/restart() won't get a
-         * cancellation callback for it (LIBUSB_ERROR_NOT_FOUND). */
-        pthread_mutex_lock(&s->mu);
+         * This slot still counts as in flight, so the stream can't be
+         * freed while we wake the readers. */
         s->stopping = 1;
         pthread_cond_broadcast(&s->cv);
         pthread_mutex_unlock(&s->mu);
         stream_wake_select(s);
+        pthread_mutex_lock(&s->mu);
     }
+    u->in_flight = 0;
+    if (--s->in_flight == 0) {
+        pthread_cond_broadcast(&s->cv);
+    }
+    /* A drain may free the stream as soon as we unlock. */
+    pthread_mutex_unlock(&s->mu);
+}
+
+/* Cancel the whole pool and wait until every transfer has finished.
+ *
+ * The cancel result doesn't matter: NOT_FOUND means the transfer has
+ * already completed, and then its callback is still to come (or is
+ * waiting for s->mu) and clears in_flight like any other.
+ *
+ * There is no give-up timeout, because returning early would let the
+ * caller free buffers libusb still writes to. A drain that takes
+ * unusually long is reported once instead. */
+static void stream_drain_locked(usbq_stream_t *s) {
+    s->draining = 1;
+    for (uint32_t i = 0; i < s->pool_depth; i++) {
+        if (s->urbs[i].in_flight) {
+            (void)libusb_cancel_transfer(s->urbs[i].xfer);
+        }
+    }
+
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += USBQ_STREAM_DRAIN_WARN_S;
+    int warned = 0;
+    while (s->in_flight > 0) {
+        if (warned) {
+            pthread_cond_wait(&s->cv, &s->mu);
+        } else if (pthread_cond_timedwait(&s->cv, &s->mu, &deadline) == ETIMEDOUT &&
+                   s->in_flight > 0) {
+            fprintf(stderr, "usbq: still waiting for %u cancelled transfer(s) "
+                            "after %d s\n",
+                    (unsigned)s->in_flight, USBQ_STREAM_DRAIN_WARN_S);
+            warned = 1;
+        }
+    }
+    s->draining = 0;
 }
 
 usbq_stream_t *usbq_stream_open(usbq_dev_t *dev, const usbq_stream_cfg_t *cfg) {
@@ -539,31 +586,29 @@ usbq_stream_t *usbq_stream_open(usbq_dev_t *dev, const usbq_stream_cfg_t *cfg) {
     }
     if (usbq_evt_acquire() != 0) goto fail;
 
+    /* A process killed while streaming can leave the endpoint halted,
+     * and every submit then fails. Start from a clean endpoint, as a
+     * kernel driver does after a fresh probe. Best effort: if the
+     * device is really gone, the submits below report it. */
+    (void)libusb_clear_halt(dev->handle, cfg->endpoint);
+
     for (uint32_t i = 0; i < depth; i++) {
         libusb_fill_bulk_transfer(s->urbs[i].xfer,
             dev->handle, cfg->endpoint,
             s->urbs[i].buf, (int)buf_size,
             stream_xfer_cb, &s->urbs[i],
             /*timeout=*/0);
-        int rc = libusb_submit_transfer(s->urbs[i].xfer);
+        pthread_mutex_lock(&s->mu);
+        int rc = stream_submit_locked(&s->urbs[i]);
         if (rc < 0) {
-            pthread_mutex_lock(&s->mu);
             s->stopping = 1;
-            for (uint32_t j = 0; j < i; j++) {
-                if (s->urbs[j].state == 0) {
-                    s->urbs[j].state = 1;
-                    int crc = libusb_cancel_transfer(s->urbs[j].xfer);
-                    if (crc == 0) s->pending_cancel++;
-                }
-            }
-            while (s->pending_cancel > 0) {
-                pthread_cond_wait(&s->cv, &s->mu);
-            }
+            stream_drain_locked(s);
             pthread_mutex_unlock(&s->mu);
             stream_wake_select(s);
             usbq_evt_release();
             goto fail;
         }
+        pthread_mutex_unlock(&s->mu);
     }
     return s;
 
@@ -586,20 +631,7 @@ void usbq_stream_close(usbq_stream_t *s) {
     if (!s) return;
     pthread_mutex_lock(&s->mu);
     s->stopping = 1;
-    /* Trust libusb_cancel_transfer's return value: only count a
-     * cancel as pending if it actually queued one. After a hot
-     * unplug some URBs are already terminal (NOT_FOUND); waiting on
-     * a callback that won't fire would block SIGINT shutdown forever. */
-    for (uint32_t i = 0; i < s->pool_depth; i++) {
-        if (s->urbs[i].state == 0) {
-            s->urbs[i].state = 1;
-            int rc = libusb_cancel_transfer(s->urbs[i].xfer);
-            if (rc == 0) s->pending_cancel++;
-        }
-    }
-    while (s->pending_cancel > 0) {
-        pthread_cond_wait(&s->cv, &s->mu);
-    }
+    stream_drain_locked(s);
     pthread_mutex_unlock(&s->mu);
 
     for (uint32_t i = 0; i < s->pool_depth; i++) {
@@ -669,31 +701,13 @@ int usbq_stream_restart(usbq_stream_t *s) {
         pthread_mutex_unlock(&s->mu);
         return -EINVAL;
     }
-    /* Cancel every still-submitted URB. NOT_FOUND from
-     * libusb_cancel_transfer means the URB is terminal — no callback
-     * will fire, so don't add to pending_cancel. */
-    for (uint32_t i = 0; i < s->pool_depth; i++) {
-        if (s->urbs[i].state == 0) {
-            s->urbs[i].state = 1;
-            int rc = libusb_cancel_transfer(s->urbs[i].xfer);
-            if (rc == 0) s->pending_cancel++;
-        }
-    }
-    while (s->pending_cancel > 0) {
-        pthread_cond_wait(&s->cv, &s->mu);
-    }
-    /* Reset cancel marks so the on-completion callback resubmits. */
-    for (uint32_t i = 0; i < s->pool_depth; i++) {
-        s->urbs[i].state = 0;
-    }
-    pthread_mutex_unlock(&s->mu);
+    stream_drain_locked(s);
 
     /* Resubmit each transfer. xfer/buf/endpoint are unchanged from
      * the original libusb_fill_bulk_transfer at open time. */
     for (uint32_t i = 0; i < s->pool_depth; i++) {
-        int rc = libusb_submit_transfer(s->urbs[i].xfer);
+        int rc = stream_submit_locked(&s->urbs[i]);
         if (rc < 0) {
-            pthread_mutex_lock(&s->mu);
             s->stopping = 1;
             pthread_cond_broadcast(&s->cv);
             pthread_mutex_unlock(&s->mu);
@@ -701,6 +715,7 @@ int usbq_stream_restart(usbq_stream_t *s) {
             return rc;
         }
     }
+    pthread_mutex_unlock(&s->mu);
     return 0;
 }
 
