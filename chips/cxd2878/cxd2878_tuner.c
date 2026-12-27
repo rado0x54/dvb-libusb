@@ -17,6 +17,9 @@
 
 #define AUTO            0xff
 
+/* The frequency registers hold 20 bits of kHz. */
+#define TUNER_FREQ_KHZ_MAX 0xfffffu
+
 /* Per-system tuning parameters. */
 struct tuner_params {
     u8 system;
@@ -136,7 +139,7 @@ int cxd_tuner_tune(struct cxd2878_state *st, u8 system, u32 freq_khz) {
     int ret;
 
     if (!p) return -EINVAL;
-    if (freq_khz < 1000 || freq_khz > 1200000) return -ERANGE;
+    if (freq_khz < 1000 || freq_khz > TUNER_FREQ_KHZ_MAX) return -ERANGE;
     st->tuner_active = false;
 
     const int band = freq_khz <= 172000 ? 0 : freq_khz <= 464000 ? 1 : 2;
@@ -205,26 +208,39 @@ static s32 max_rf_gain(u32 f_khz) {
     return 4020;
 }
 
+/* Wake the tuner's CPU clock and ADC and sample both AGC levels. */
+static int rssi_measure(struct cxd2878_state *st, u8 *if_agc, u8 *rf_agc) {
+    static const u8 r87[2] = { 0xc4, 0x41 };
+    static const u8 sel_if[2] = { 0x05, 0x01 };
+    static const u8 sel_rf[2] = { 0x03, 0x01 };
+    int ret;
+    if ((ret = tw(st, 0x87, r87, sizeof(r87)))) return ret;
+    if ((ret = tw(st, 0x59, sel_if, sizeof(sel_if)))) return ret;
+    if ((ret = tr1(st, 0x5b, if_agc))) return ret;
+    if ((ret = tw(st, 0x59, sel_rf, sizeof(sel_rf)))) return ret;
+    return tr1(st, 0x5b, rf_agc);
+}
+
+/* Back to idle. Every write is tried, also after one failed; returns
+ * the first error. */
+static int rssi_idle(struct cxd2878_state *st) {
+    int ret = tw1(st, 0x59, 0x04);
+    int ret2 = tw1(st, 0x88, 0x00);
+    int ret3 = tw1(st, 0x87, 0xc0);
+    return ret ? ret : ret2 ? ret2 : ret3;
+}
+
 int cxd_tuner_read_rssi(struct cxd2878_state *st, s32 *rssi_db100) {
     static const u8 gc_tab[16] = {
         0, 0, 0, 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 20, 20,
     };
     u8 if_agc, rf_agc, r69;
-    int ret;
 
     if (!st->tuner_active) return -EAGAIN;
 
-    static const u8 r87[2] = { 0xc4, 0x41 };
-    if ((ret = tw(st, 0x87, r87, sizeof(r87)))) return ret;
-    static const u8 sel_if[2] = { 0x05, 0x01 };
-    if ((ret = tw(st, 0x59, sel_if, sizeof(sel_if)))) return ret;
-    if ((ret = tr1(st, 0x5b, &if_agc))) return ret;
-    static const u8 sel_rf[2] = { 0x03, 0x01 };
-    if ((ret = tw(st, 0x59, sel_rf, sizeof(sel_rf)))) return ret;
-    if ((ret = tr1(st, 0x5b, &rf_agc))) return ret;
-    if ((ret = tw1(st, 0x59, 0x04))) return ret;
-    if ((ret = tw1(st, 0x88, 0x00))) return ret;
-    if ((ret = tw1(st, 0x87, 0xc0))) return ret;
+    int ret = rssi_measure(st, &if_agc, &rf_agc);
+    int ret2 = rssi_idle(st);
+    if (ret || ret2) return ret ? ret : ret2;
     if ((ret = tr1(st, 0x69, &r69))) return ret;
 
     const s32 gc = gc_tab[r69 & 0x0f];

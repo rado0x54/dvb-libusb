@@ -41,6 +41,10 @@
  * answers well inside 1 s. */
 #define IT930X_USB_TIMEOUT_MS 1000
 
+/* Replies to earlier, timed-out commands to skip while looking for the
+ * reply to the current one. */
+#define IT930X_MAX_STALE_REPLIES 8
+
 const it930x_gpio_t it930x_gpio2  = { 0xd8b7, 0xd8b8, 0xd8b9 };
 const it930x_gpio_t it930x_gpio11 = { 0xd8d3, 0xd8d4, 0xd8d5 };
 const it930x_gpio_t it930x_gpio14 = { 0xd8e3, 0xd8e4, 0xd8e5 };
@@ -89,6 +93,37 @@ static int send_frame(it930x_dev_t *dev, const uint8_t *frame, size_t len) {
     return 0;
 }
 
+/* Read the reply to request `seq` into `reply` and return its length.
+ *
+ * A reply that arrives after its command timed out stays queued on the
+ * endpoint. Taking it for the current command's reply would leave every
+ * later command one reply behind, so intact replies with another
+ * sequence number are dropped, whatever their length. */
+static int read_reply(it930x_dev_t *dev, uint16_t cmd, uint8_t seq,
+                      uint8_t *reply, size_t size) {
+    for (int stale = 0; stale <= IT930X_MAX_STALE_REPLIES; stale++) {
+        int got = usbq_bulk_read(dev->usb, IT930X_EP_CMD_IN, reply, size,
+                                 IT930X_USB_TIMEOUT_MS);
+        if (got < 0) return got;
+        if (got == 0) return -ETIMEDOUT;
+        if (got < 3 + 2 || reply[0] + 1 != got) {
+            DVBDBG("it930x cmd 0x%04x: malformed reply, %d bytes", cmd, got);
+            return -EIO;
+        }
+        uint16_t cs = frame_checksum(reply, (size_t)got - 2);
+        uint16_t rcs = (uint16_t)(reply[got - 2] << 8 | reply[got - 1]);
+        if (cs != rcs) {
+            DVBDBG("it930x cmd 0x%04x: checksum mismatch %04x != %04x",
+                   cmd, rcs, cs);
+            return -EIO;
+        }
+        if (reply[1] == seq) return got;
+        DVBDBG("it930x cmd 0x%04x: dropping stale reply, sequence %u != %u",
+               cmd, reply[1], seq);
+    }
+    return -EIO;
+}
+
 int it930x_cmd(it930x_dev_t *dev, uint16_t cmd,
                const uint8_t *wbuf, size_t wlen,
                uint8_t *rbuf, size_t rlen) {
@@ -110,31 +145,16 @@ int it930x_cmd(it930x_dev_t *dev, uint16_t cmd,
     ret = send_frame(dev, frame, flen);
     if (ret < 0) goto out;
 
-    int got = usbq_bulk_read(dev->usb, IT930X_EP_CMD_IN, reply, sizeof(reply),
-                             IT930X_USB_TIMEOUT_MS);
+    int got = read_reply(dev, cmd, seq, reply, sizeof(reply));
     if (got < 0) { ret = got; goto out; }
-    if (got == 0) { ret = -ETIMEDOUT; goto out; }
-    if ((size_t)got != want || (size_t)reply[0] + 1 != want) {
-        DVBDBG("it930x cmd 0x%04x: reply length %d, expected %zu",
-               cmd, got, want);
-        ret = -EIO;
-        goto out;
-    }
-    uint16_t cs = frame_checksum(reply, want - 2);
-    uint16_t rcs = (uint16_t)(reply[want - 2] << 8 | reply[want - 1]);
-    if (cs != rcs) {
-        DVBDBG("it930x cmd 0x%04x: checksum mismatch %04x != %04x",
-               cmd, rcs, cs);
-        ret = -EIO;
-        goto out;
-    }
-    if (reply[1] != seq) {
-        DVBDBG("it930x cmd 0x%04x: sequence %u != %u", cmd, reply[1], seq);
-        ret = -EIO;
-        goto out;
-    }
     if (reply[2]) {
         DVBDBG("it930x cmd 0x%04x: device status 0x%02x", cmd, reply[2]);
+        ret = -EIO;
+        goto out;
+    }
+    if ((size_t)got != want) {
+        DVBDBG("it930x cmd 0x%04x: reply length %d, expected %zu",
+               cmd, got, want);
         ret = -EIO;
         goto out;
     }

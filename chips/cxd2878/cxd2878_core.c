@@ -288,9 +288,10 @@ static int cxd2878_set_frontend(struct dvb_frontend *fe) {
     int ret;
 
     if (!sys) return -EINVAL;
+    if (c->frequency < fe->ops.info.frequency_min_hz ||
+        c->frequency > fe->ops.info.frequency_max_hz) return -ERANGE;
     const u32 freq_khz = c->frequency / 1000;
-    if (freq_khz < 1000 || freq_khz > 1200000) return -ERANGE;
-    if (!c->bandwidth_hz) c->bandwidth_hz = sys->default_bw_hz;
+    c->bandwidth_hz = sys->bw_hz;   /* report what is really tuned */
 
     stats_reset(c);
     led_set(st, false);

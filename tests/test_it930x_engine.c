@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * IT930x engine test: device discovery and firmware selection — no
+ * IT930x engine test: discovery, firmware selection and retunes — no
  * hardware. usbq, the bridge layer and the board table are fakes; the
  * firmware loader is the real one, reading from a temporary directory.
  *
@@ -10,7 +10,8 @@
  *   - request_firmware returns -ENOENT only for a missing blob, keeps
  *     other errors, and still finds a good copy in a later directory;
  *   - the engine uses the fallback image only when the preferred one
- *     is missing, not when it exists but can't be loaded.
+ *     is missing, not when it exists but can't be loaded;
+ *   - a rejected retune leaves a running capture alone.
  */
 
 #include "dvb_it930x/dvb_it930x.h"
@@ -155,12 +156,40 @@ int it930x_wr_reg(it930x_dev_t *d, uint32_t r, uint8_t v) {
 }
 int it930x_clear_cascade(it930x_dev_t *d) { (void)d; return 0; }
 int it930x_setup(it930x_dev_t *d, uint32_t n) { (void)d; (void)n; return 0; }
-int it930x_ts_port_start(it930x_dev_t *d, int p) { (void)d; (void)p; return 0; }
-int it930x_ts_port_stop(it930x_dev_t *d, int p) { (void)d; (void)p; return 0; }
+
+static int port_on, port_stops;
+
+int it930x_ts_port_start(it930x_dev_t *d, int p) {
+    (void)d; (void)p;
+    port_on = 1;
+    return 0;
+}
+int it930x_ts_port_stop(it930x_dev_t *d, int p) {
+    (void)d; (void)p;
+    port_on = 0;
+    port_stops++;
+    return 0;
+}
 
 /* ---- Fake board table ------------------------------------------------ */
 
-static struct dvb_frontend test_fe;     /* no ops: nothing to init */
+static int tunes;
+
+static int fe_set_frontend(struct dvb_frontend *fe) {
+    (void)fe;
+    tunes++;
+    return 0;
+}
+
+static struct dvb_frontend test_fe = {
+    .ops = {
+        .info = {
+            .frequency_min_hz = 54000000,
+            .frequency_max_hz = 1002000000,
+        },
+        .set_frontend = fe_set_frontend,
+    },
+};
 
 static int board_ok(it930x_dev_t *b) { (void)b; return 0; }
 static int board_attach(it930x_dev_t *b, struct dvb_frontend **fe) {
@@ -336,6 +365,49 @@ static void test_selection(void) {
     clear_dirs();
 }
 
+/* ---- Retune ------------------------------------------------------------ */
+
+static void test_retune(void) {
+    dvb_frontend_handle_t *h[1] = {0};
+    const struct dtv_frontend_properties *c = &test_fe.dtv_property_cache;
+    set_sticks(1);
+    cold = 0;
+    CHECK(dvb_it930x_discover_all(h, 1) == 1, "discover");
+    if (!h[0]) return;
+
+    dvb_tune_params_t p = {
+        .delsys = SYS_ATSC, .freq_hz = 521000000, .bandwidth_hz = 8000000,
+        .stream_id = -1,
+    };
+    CHECK(h[0]->ops->tune(h[0]->engine_state, &p) == 0 && port_on, "tune");
+    CHECK(c->bandwidth_hz == 6000000, "bandwidth %u", c->bandwidth_hz);
+
+    static const struct { uint32_t delsys, freq_hz; int rc; } bad[] = {
+        { SYS_ATSC, 0,          -ERANGE },
+        { SYS_ATSC, 53999999,   -ERANGE },
+        { SYS_ATSC, 1002000001, -ERANGE },
+        { SYS_DVBT, 521000000,  -EINVAL },
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        port_stops = tunes = 0;
+        p.delsys  = bad[i].delsys;
+        p.freq_hz = bad[i].freq_hz;
+        int rc = h[0]->ops->tune(h[0]->engine_state, &p);
+        CHECK(rc == bad[i].rc, "bad tune %zu returned %d", i, rc);
+        CHECK(port_on && !port_stops && !tunes,
+              "bad tune %zu disturbed the capture", i);
+        CHECK(c->frequency == 521000000 && c->delivery_system == SYS_ATSC,
+              "bad tune %zu changed the property cache", i);
+    }
+
+    p.delsys  = SYS_ATSC;
+    p.freq_hz = 509000000;
+    port_stops = 0;
+    CHECK(h[0]->ops->tune(h[0]->engine_state, &p) == 0 && port_stops == 1 &&
+          port_on && c->frequency == 509000000, "good retune");
+    dvb_it930x_shutdown();
+}
+
 int main(void) {
     const char *tmp = getenv("TMPDIR");
     if (!tmp || !tmp[0]) tmp = "/tmp";
@@ -350,6 +422,7 @@ int main(void) {
     test_discovery();
     test_loader();
     test_selection();
+    test_retune();
 
     rmdir(dir_a);
     rmdir(dir_b);
@@ -358,6 +431,6 @@ int main(void) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    printf("it930x discovery / firmware selection tests passed\n");
+    printf("it930x engine tests passed\n");
     return 0;
 }

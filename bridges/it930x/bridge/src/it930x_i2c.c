@@ -90,7 +90,7 @@ static int i2c_write_read(it930x_dev_t *dev, int bus, uint16_t addr7,
     ret = i2c_write(dev, bus, addr7, wbuf, wlen);
     if (ret < 0) goto restore;
     ret = it930x_wr_reg(dev, IT930X_REG_I2C_NOSTOP, 0);
-    if (ret < 0) return ret;
+    if (ret < 0) goto restore;
     return i2c_read(dev, bus, addr7, rbuf, rlen);
 
 restore:

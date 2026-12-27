@@ -45,7 +45,7 @@ struct cxd2878_system {
     const char             *name;
     u8                      tuner_system;     /* tuner parameter row */
     s32                     rf_level_offset;  /* tuner RSSI → RF level, dB×100 */
-    u32                     default_bw_hz;
+    u32                     bw_hz;            /* fixed channel width */
 
     /* SLEEP → ACTIVE for this system (TS left off). */
     int (*sleep_to_active)(struct cxd2878_state *st);

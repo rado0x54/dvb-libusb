@@ -112,6 +112,15 @@ static int it930x_v_tune(void *state, const dvb_tune_params_t *p) {
              fe->dev->board->name, (unsigned)p->delsys);
         return -EINVAL;
     }
+    /* Reject what the demod would reject before touching anything, so
+     * that a bad request leaves a running capture alone. */
+    if (!fe->fe->ops.set_frontend) return -ENOSYS;
+    if (p->freq_hz < fe->fe->ops.info.frequency_min_hz ||
+        p->freq_hz > fe->fe->ops.info.frequency_max_hz) {
+        ELOG("%s: frequency %u Hz out of range",
+             fe->dev->board->name, p->freq_hz);
+        return -ERANGE;
+    }
 
     fe->tune_count++;
     DVBDBG("it930x tune#%u: delsys=%u freq=%u bw=%u",
@@ -128,14 +137,13 @@ static int it930x_v_tune(void *state, const dvb_tune_params_t *p) {
     struct dtv_frontend_properties *c = &fe->fe->dtv_property_cache;
     c->delivery_system = (enum fe_delivery_system)p->delsys;
     c->frequency       = p->freq_hz;
-    /* ATSC channels are 6 MHz wide. */
-    c->bandwidth_hz    = p->bandwidth_hz ? p->bandwidth_hz : 6000000u;
+    /* ATSC channels are always 6 MHz wide, whatever the caller asks. */
+    c->bandwidth_hz    = 6000000u;
     c->symbol_rate     = p->symbol_rate;
     c->stream_id       = NO_STREAM_ID_FILTER;
     c->modulation      = VSB_8;
     c->inversion       = INVERSION_AUTO;
 
-    if (!fe->fe->ops.set_frontend) return -ENOSYS;
     rc = fe->fe->ops.set_frontend(fe->fe);
     DVBDBG("it930x tune#%u set_frontend rc=%d", fe->tune_count, rc);
     if (rc < 0) return rc;

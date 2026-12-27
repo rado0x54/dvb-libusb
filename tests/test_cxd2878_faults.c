@@ -13,7 +13,11 @@
  *       sequence again and succeeds; likewise a failed tune makes the
  *       next tune re-initialise;
  *   (c) a failed attach leaves nothing behind, and attach / init /
- *       tune / release can be repeated without growing the heap.
+ *       tune / release can be repeated without growing the heap;
+ *   (d) a failed RSSI measurement puts the tuner back to idle;
+ *   (e) out-of-range frequencies are rejected without touching the bus,
+ *       the bandwidth is always 6 MHz, mailbox failures are errors and
+ *       the SNR registers are read little-endian.
  */
 
 #include <linuxdvbkpi/linuxdvbkpi.h>
@@ -46,6 +50,7 @@ struct mock {
     int  failed_port;    /* port of the failed transfer */
     u8   failed_reg;
     u8   failed_val;
+    u8   mbox_status;    /* mailbox answer, 0 = success (0x30) */
 };
 
 static struct mock *M;
@@ -68,6 +73,7 @@ static void mock_reset(struct mock *m) {
     m->count = 0;
     m->fail_at = 0;
     m->failed_port = -1;
+    m->mbox_status = 0;
     /* Chip ID 0x396. */
     m->regs[P_X][0][0xfb] = 0x03;
     m->regs[P_X][0][0xfd] = 0x96;
@@ -108,7 +114,7 @@ static void do_write(struct mock *m, int p, const u8 *buf, int len) {
         } else if (cmd == 0xc6) {
             val = m->regs[P_R][0x80 | (bank & 0x7f)][r];
         }
-        mb[0] = 0x30; mb[1] = val; mb[2] = mb[3] = mb[4] = 0; mb[5] = cmd;
+        mb[0] = m->mbox_status ? m->mbox_status : 0x30; mb[1] = val; mb[2] = mb[3] = mb[4] = 0; mb[5] = cmd;
     }
 }
 
@@ -207,6 +213,17 @@ static void test_status_faults(void) {
         M->fail_at = 0;
         CHECK(!M->repeater || M->failed_port == P_X,
               "repeater left open after status failure %d", k);
+
+        /* Tuner idle again, except for an idle write that itself failed. */
+        static const u8 idle[3][2] = { {0x59, 0x04}, {0x88, 0x00}, {0x87, 0xc0} };
+        for (int i = 0; i < 3; i++) {
+            const u8 v = M->regs[P_TUNER][0][idle[i][0]];
+            bool idle_write_failed = M->failed_port == P_TUNER &&
+                M->failed_reg == idle[i][0] && M->failed_val == idle[i][1];
+            CHECK(v == idle[i][1] || idle_write_failed,
+                  "status failure %d left tuner 0x%02x = 0x%02x", k, idle[i][0], v);
+        }
+        M->repeater = false;
     }
 
     /* A failing lock-bit read must never be mistaken for lock, even if
@@ -413,6 +430,63 @@ static void test_attach(void) {
     if (b) b->ops.release(b);
 }
 
+/* ---- (e) parameters, mailbox, SNR ---------------------------------- */
+
+static u32 tuned_khz(void) {
+    const u8 *r = M->regs[P_TUNER][0];
+    return (u32)r[0x70] | (u32)r[0x71] << 8 | (u32)(r[0x72] & 0x0f) << 16;
+}
+
+static void test_params(void) {
+    struct dvb_frontend *fe = attach_fresh();
+    CHECK(fe, "attach failed");
+    if (!fe) return;
+    struct dtv_frontend_properties *c = &fe->dtv_property_cache;
+    CHECK(fe->ops.init(fe) == 0, "init");
+
+    static const u32 good[] = { 54000000, 521000000, 1002000000 };
+    for (size_t i = 0; i < ARRAY_SIZE(good); i++) {
+        set_atsc(fe, good[i]);
+        CHECK(fe->ops.set_frontend(fe) == 0 && tuned_khz() == good[i] / 1000,
+              "%u Hz: tuned to %u kHz", good[i], tuned_khz());
+    }
+
+    static const u32 bad[] = { 0, 53999999, 1002000001, 1048576000,
+                               1100000000, 4294967295u };
+    for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+        const int base = M->count;
+        set_atsc(fe, bad[i]);
+        CHECK(fe->ops.set_frontend(fe) == -ERANGE, "%u Hz accepted", bad[i]);
+        CHECK(M->count == base, "rejected %u Hz touched the bus", bad[i]);
+    }
+
+    set_atsc(fe, 521000000);
+    c->bandwidth_hz = 8000000;
+    CHECK(fe->ops.set_frontend(fe) == 0 && c->bandwidth_hz == 6000000,
+          "8 MHz request reported as %u Hz", c->bandwidth_hz);
+
+    /* 0x001234 → 70.418 - 10·log10(4660) = 33.734 dB. */
+    M->regs[P_M][0x0d][0x70] = 0x34;
+    M->regs[P_M][0x0d][0x71] = 0x12;
+    M->regs[P_M][0x0d][0x72] = 0x00;
+    enum fe_status s;
+    CHECK(fe->ops.read_status(fe, &s) == 0, "status");
+    const long long snr = (long long)c->cnr.stat[0].svalue;
+    CHECK(snr >= 33729 && snr <= 33739, "SNR %lld, expected 33734", snr);
+
+    static const u8 mbox_bad[] = { 0x20, 0x31, 0x32 };
+    for (size_t i = 0; i < ARRAY_SIZE(mbox_bad); i++) {
+        M->mbox_status = mbox_bad[i];
+        set_atsc(fe, 521000000);
+        CHECK(fe->ops.set_frontend(fe) < 0, "mailbox answer 0x%02x accepted",
+              mbox_bad[i]);
+        M->mbox_status = 0;
+        set_atsc(fe, 521000000);
+        CHECK(fe->ops.set_frontend(fe) == 0, "tune after mailbox failure");
+    }
+    fe->ops.release(fe);
+}
+
 int main(void) {
     static struct mock m;
     M = &m;
@@ -420,6 +494,7 @@ int main(void) {
     m.adap.algo_data = &m;
     snprintf(m.adap.name, sizeof(m.adap.name), "mock");
 
+    test_params();
     test_status_faults();
     test_init_faults();
     test_attach();
