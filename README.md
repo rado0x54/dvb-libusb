@@ -96,7 +96,8 @@ cmake -S . -B build -DBUILD_SHARED_LIBS=OFF               # static archive (defa
 
 `DVB_LIBUSB_BUILD_TESTS` (default on at top level) builds the
 hardware-free unit tests under `tests/` (I²C fault injection against
-the CXD2878 driver and the IT930x TS-port rollback); run them with
+the CXD2878 driver, the IT930x TS-port rollback, and IT930x device
+discovery and firmware selection); run them with
 `ctest --test-dir build`.
 
 `DVB_LIBUSB_CHIP_DRIVER_VERBOSE` is heavy — hundreds of lines per tune.

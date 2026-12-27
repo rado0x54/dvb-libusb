@@ -28,3 +28,17 @@ target_include_directories(test_it930x_ts_port PRIVATE
 target_link_libraries(test_it930x_ts_port PRIVATE
   dvb_handle linuxdvbkpi linuxdvbkpi_internal dvb_libusb_project_flags)
 add_test(NAME it930x_ts_port COMMAND test_it930x_ts_port)
+
+# IT930x engine (discovery, firmware selection) against a fake usbq,
+# bridge and board table; only the firmware loader is real.
+add_executable(test_it930x_engine
+  test_it930x_engine.c
+  ${PROJECT_SOURCE_DIR}/bridges/it930x/dvb/src/dvb_it930x.c)
+target_include_directories(test_it930x_engine PRIVATE
+  ${PROJECT_SOURCE_DIR}/bridges/it930x/dvb/src
+  ${PROJECT_SOURCE_DIR}/bridges/it930x/dvb/include
+  $<TARGET_PROPERTY:it930x,INTERFACE_INCLUDE_DIRECTORIES>
+  $<TARGET_PROPERTY:usbq,INTERFACE_INCLUDE_DIRECTORIES>)
+target_link_libraries(test_it930x_engine PRIVATE
+  dvb_handle linuxdvbkpi linuxdvbkpi_internal dvb_libusb_project_flags)
+add_test(NAME it930x_engine COMMAND test_it930x_engine)

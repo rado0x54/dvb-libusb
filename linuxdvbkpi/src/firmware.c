@@ -45,11 +45,12 @@ static int try_load(const char *dir, const char *name,
     snprintf(path, sizeof(path), "%s/%s", dir, name);
 
     struct stat st;
-    if (stat(path, &st) < 0) return -ENOENT;
-    if (!S_ISREG(st.st_mode)) return -ENOENT;
+    if (stat(path, &st) < 0)
+        return errno == ENOTDIR ? -ENOENT : -errno;
+    if (!S_ISREG(st.st_mode)) return -EINVAL;
 
     FILE *f = fopen(path, "rb");
-    if (!f) return -ENOENT;
+    if (!f) return -errno;
 
     size_t size = (size_t)st.st_size;
     u8 *buf = malloc(size);
@@ -75,21 +76,31 @@ static int try_load(const char *dir, const char *name,
     return 0;
 }
 
+/* Try one directory. Returns true once the blob is loaded; otherwise
+ * remembers in *err the first failure other than "not found". */
+static bool load_from(const char *dir, const char *name,
+                      const struct firmware **out, int *err) {
+    int rc = try_load(dir, name, out);
+    if (rc < 0 && *err == -ENOENT) *err = rc;
+    return rc == 0;
+}
+
 int request_firmware(const struct firmware **out, const char *name,
                      struct device *dev) {
     (void)dev;
     if (!out || !name) return -EINVAL;
     *out = 0;
+    int err = -ENOENT;
 
     char root[1024];
     pthread_mutex_lock(&g_root_lock);
     strncpy(root, g_root, sizeof(root));
     root[sizeof(root) - 1] = '\0';
     pthread_mutex_unlock(&g_root_lock);
-    if (root[0] && try_load(root, name, out) == 0) return 0;
+    if (root[0] && load_from(root, name, out, &err)) return 0;
 
     const char *env = getenv("FIRMWARE_DIR");
-    if (env && env[0] && try_load(env, name, out) == 0) return 0;
+    if (env && env[0] && load_from(env, name, out, &err)) return 0;
 
     static const char *fallbacks[] = {
         "/usr/local/lib/firmware",
@@ -98,9 +109,9 @@ int request_firmware(const struct firmware **out, const char *name,
         0,
     };
     for (size_t i = 0; fallbacks[i]; i++) {
-        if (try_load(fallbacks[i], name, out) == 0) return 0;
+        if (load_from(fallbacks[i], name, out, &err)) return 0;
     }
-    return -ENOENT;
+    return err;
 }
 
 void release_firmware(const struct firmware *fw) {

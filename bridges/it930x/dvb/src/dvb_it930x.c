@@ -488,10 +488,16 @@ int dvb_it930x_discover_all(dvb_frontend_handle_t **handles, int max) {
     int published = 0;
     for (const it930x_board_t *b = it930x_board_table; b->name; b++) {
         for (int i = 0; b->vidpids[i] && published < max; i++) {
-            usbq_dev_t *usb = usbq_open(b->vidpids[i]);
-            if (!usb) continue;
-            published += open_device_from_usb(b, usb, &handles[published],
-                                              max - published);
+            /* Open by address: opening by VID:PID always returns the
+             * first match, which hides further identical sticks. */
+            usbq_device_info_t devs[16];
+            int dn = usbq_enumerate(b->vidpids[i], devs,
+                                    (int)(sizeof(devs) / sizeof(devs[0])));
+            for (int k = 0; k < dn && published < max; k++) {
+                published += dvb_it930x_open_by_addr(
+                    devs[k].bus_number, devs[k].device_address,
+                    &handles[published], max - published);
+            }
         }
     }
     return published;
