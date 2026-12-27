@@ -187,6 +187,9 @@ typedef struct usbq_stream_cfg {
     int      wake_fd;
 } usbq_stream_cfg_t;
 
+/* Open clears a halt on the endpoint first (a process killed while
+ * streaming can leave one behind) and returns NULL if the URBs can't be
+ * submitted. Close returns once every URB has finished. */
 usbq_stream_t *usbq_stream_open(usbq_dev_t *dev, const usbq_stream_cfg_t *cfg);
 void           usbq_stream_close(usbq_stream_t *s);
 
