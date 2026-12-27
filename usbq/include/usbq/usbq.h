@@ -187,6 +187,12 @@ typedef struct usbq_stream_cfg {
     int      wake_fd;
 } usbq_stream_cfg_t;
 
+/* Threading: usbq_stream_read may run concurrently with
+ * usbq_stream_flush and usbq_stream_restart. Callers must serialize
+ * usbq_stream_restart calls with each other, and must make sure no
+ * other call on the stream is running or starts once
+ * usbq_stream_close is called, because close frees it. */
+
 /* Open clears a halt on the endpoint first (a process killed while
  * streaming can leave one behind) and returns NULL if the URBs can't be
  * submitted. Close returns once every URB has finished. */
